@@ -1,22 +1,22 @@
-// Backend/routes/paymentRoutes.js
+// Backend/routes/paymentRoutes.js (වෙනස්කම් නැත - No changes)
 
 const express = require('express');
 const router = express.Router();
 const {
   getPayments,
   getPaymentById,
-  createMembershipRegistrationPayment,
+  createPayment,
   updatePayment,
   deletePayment,
 } = require('../controllers/paymentController');
 
-// All Payments (General CRUD operations)
-router.route('/').get(getPayments);
+router.route('/')
+  .get(getPayments)
+  .post(createPayment);
 
-
-router.route('/:id').get(getPaymentById).put(updatePayment).delete(deletePayment);
-
-// Membership Registration/Renewal Payment
-router.post('/register-membership', createMembershipRegistrationPayment);
+router.route('/:id')
+  .get(getPaymentById)
+  .put(updatePayment)
+  .delete(deletePayment);
 
 module.exports = router;

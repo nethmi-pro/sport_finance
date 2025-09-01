@@ -1,196 +1,226 @@
 // Backend/controllers/paymentController.js
 
 const Payment = require('../models/Payment');
-const Member = require('../models/Member');
-const MembershipPlan = require('../models/MembershipPlan');
+
+// Helper function to validate expiry date
+const isValidExpiryDate = (expiryDate) => {
+  if (!expiryDate || typeof expiryDate !== 'string' || expiryDate.length !== 5 || expiryDate[2] !== '/') {
+    return false;
+  }
+  const [monthStr, yearStr] = expiryDate.split('/');
+  const month = parseInt(monthStr, 10);
+  const year = parseInt(yearStr, 10);
+
+  if (isNaN(month) || isNaN(year) || month < 1 || month > 12) {
+    return false;
+  }
+
+  const currentYearFull = new Date().getFullYear();
+  const currentMonth = new Date().getMonth() + 1; // 1-12
+  const expiryYearFull = 2000 + year; // Assuming 20xx year
+
+  if (expiryYearFull < currentYearFull || (expiryYearFull === currentYearFull && month < currentMonth)) {
+    return false; // Date is in the past
+  }
+  return true;
+};
 
 // @desc    Get all payments
 // @route   GET /api/payments
-// @access  Admin
-const getPayments = async (req, res) => {
+// @access  Public (or Private if authentication is implemented)
+const getPayments = async (req, res) => { // <-- මෙම ශ්‍රිතය මෙහිදී නිර්වචනය කර ඇත
   try {
-    const payments = await Payment.find({})
-      .populate('member', 'firstName lastName email')
-      .populate('membershipPlan', 'name price');
-    res.json(payments);
+    const payments = await Payment.find({});
+    res.status(200).json(payments);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    console.error('Error fetching payments:', error);
+    res.status(500).json({ message: 'Error fetching payments.', error: error.message });
   }
 };
 
 // @desc    Get single payment by ID
 // @route   GET /api/payments/:id
-// @access  Admin
-const getPaymentById = async (req, res) => {
+// @access  Public (or Private)
+const getPaymentById = async (req, res) => { // <-- මෙම ශ්‍රිතය මෙහිදී නිර්වචනය කර ඇත
   try {
-    const payment = await Payment.findById(req.params.id)
-      .populate('member', 'firstName lastName email')
-      .populate('membershipPlan', 'name price');
+    const payment = await Payment.findById(req.params.id);
     if (payment) {
-      res.json(payment);
+      res.status(200).json(payment);
     } else {
       res.status(404).json({ message: 'Payment not found' });
     }
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    console.error('Error fetching payment by ID:', error);
+    res.status(500).json({ message: 'Error fetching payment.', error: error.message });
   }
 };
 
-// @desc    Create a new membership registration payment
-//          (Uses minimal member info from payment form to create/identify member)
-// @route   POST /api/payments/register-membership
-// @access  Public (Frontend Registration Form)
-const createMembershipRegistrationPayment = async (req, res) => {
-  const {
-    // Member details - minimal for payment form, can be expanded by other form
-    email,
-    // Payment specific details
-    membershipPlanId, // Needs to be sent from frontend (e.g., selected from a dropdown)
-    startDate, // Needs to be sent from frontend (e.g., calculated based on plan)
-    endDate,   // Needs to be sent from frontend
-    amount,    // Can be derived from membershipPlanId. Must match plan price
-    cardholderName, // "Name" field from your form
-    cardNumber,
-    expiryDate,
-    cvv,
-    billingAddress, // Optional
-  } = req.body;
-
+// @desc    Create a new generic payment
+// @route   POST /api/payments
+// @access  Public (or Private for admin/authenticated users)
+const createPayment = async (req, res) => { // <-- මෙම ශ්‍රිතය මෙහිදී නිර්වචනය කර ඇත
   try {
-    // 1. Check if Membership Plan exists
-    const plan = await MembershipPlan.findById(membershipPlanId);
-    if (!plan) {
-      return res.status(404).json({ message: 'Membership plan not found.' });
-    }
-
-    // Ensure amount matches plan price (for consistency)
-    if (amount !== plan.price) {
-      return res.status(400).json({ message: 'Payment amount does not match selected membership plan price.' });
-    }
-
-    // 2. Identify or Create Member
-    let member = await Member.findOne({ email });
-
-    if (!member) {
-      // If member does not exist, create a new minimal member record.
-      // We are using cardholderName for firstName/lastName for simplicity
-      const nameParts = cardholderName.split(' ');
-      const firstName = nameParts[0];
-      const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : 'N/A'; // Handle single-word names
-
-      const newMember = new Member({
-        firstName,
-        lastName,
-        email,
-        phone: 'N/A', // Placeholder, to be updated by full member form
-        address: 'N/A', // Placeholder
-        emergencyContact: 'N/A', // Placeholder
-        emergencyPhone: 'N/A', // Placeholder
-        membershipPlan: membershipPlanId,
-        startDate: new Date(startDate),
-        endDate: new Date(endDate),
-        status: 'active',
-      });
-      member = await newMember.save();
-    } else {
-      // If member exists, update their plan and dates (e.g., renewal)
-      member.membershipPlan = membershipPlanId;
-      member.startDate = new Date(startDate);
-      member.endDate = new Date(endDate);
-      member.status = 'active'; // Renewed member is active
-      await member.save();
-    }
-
-    // 3. Create Payment Record with card details
-    const newPayment = new Payment({
-      member: member._id,
-      membershipPlan: membershipPlanId,
-      amount,
-      paymentType: 'membership_registration', // 'membership_renewal' also covered here as member info is updated
-      description: `Membership payment for ${plan.name} by ${cardholderName}`,
-      cardholderName,
+    const {
       cardNumber,
+      cardholderName,
       expiryDate,
       cvv,
-      billingAddress: billingAddress || 'N/A', // Use provided or default
-      status: 'completed',
-    });
+      billingAddress,
+      paymentType,
+      membershipPlan,
+      price,
+      processingFee,
+      referenceId,
+      referenceModel
+    } = req.body;
 
-    const createdPayment = await newPayment.save();
+    // 1. Data Validation
+    if (!cardNumber || !cardholderName || !expiryDate || !cvv || !paymentType || price === undefined) {
+      return res.status(400).json({ message: 'Please provide all essential payment information.' });
+    }
+    if (!['Membership Plan', 'Store Payment', 'Ticket Booking'].includes(paymentType)) {
+        return res.status(400).json({ message: 'Invalid payment type provided.' });
+    }
+    if (paymentType === 'Membership Plan' && !membershipPlan) {
+        return res.status(400).json({ message: 'Membership plan is required for "Membership Plan" payment type.' });
+    }
+
+    if (cardNumber.length < 13 || cardNumber.length > 19 || !/^\d+$/.test(cardNumber)) {
+      return res.status(400).json({ message: 'Card Number must be between 13 and 19 digits and contain only numbers.' });
+    }
+    if ((cvv.length !== 3 && cvv.length !== 4) || !/^\d+$/.test(cvv)) {
+      return res.status(400).json({ message: 'CVV must be 3 or 4 digits and contain only numbers.' });
+    }
+    if (!isValidExpiryDate(expiryDate)) {
+      return res.status(400).json({ message: 'Please enter a valid expiration date (MM/YY) that is not in the past.' });
+    }
+    if (isNaN(parseFloat(price)) || parseFloat(price) <= 0) {
+      return res.status(400).json({ message: 'Price must be a valid positive number.' });
+    }
+    if (processingFee !== undefined && (isNaN(parseFloat(processingFee)) || parseFloat(processingFee) < 0)) {
+        return res.status(400).json({ message: 'Processing fee must be a valid non-negative number.' });
+    }
+
+
+    const actualProcessingFee = parseFloat(processingFee || 0);
+    const totalAmount = parseFloat(price) + actualProcessingFee;
+
+    // 2. Payment Processing (Example: Saving to DB)
+    const newPayment = await Payment.create({
+      cardNumber,
+      cardholderName,
+      expiryDate,
+      cvv,
+      billingAddress,
+      paymentType,
+      membershipPlan: paymentType === 'Membership Plan' ? membershipPlan : null,
+      price: parseFloat(price),
+      processingFee: actualProcessingFee,
+      totalAmount,
+      paymentDate: new Date(),
+      status: 'Completed',
+      referenceId: referenceId || null,
+      referenceModel: referenceModel || null
+    });
 
     res.status(201).json({
-      message: 'Membership processed and payment recorded successfully',
-      member: member,
-      payment: createdPayment,
+      message: 'Payment successful!',
+      payment: newPayment
     });
 
   } catch (error) {
-    console.error('Error in createMembershipRegistrationPayment:', error);
-    if (error.code === 11000) { // Duplicate key error (e.g., email unique constraint for member)
-      return res.status(400).json({ message: 'An account with this email already exists. Please try renewing or check member list.' });
+    console.error('Error creating payment:', error);
+    if (error.name === 'ValidationError') {
+      const messages = Object.values(error.errors).map(val => val.message);
+      return res.status(400).json({ message: messages.join(', ') });
     }
-    res.status(400).json({ message: error.message });
+    res.status(500).json({
+      message: 'Payment failed, please try again.',
+      error: error.message
+    });
   }
 };
 
-// @desc    Update a payment record
+// @desc    Update a payment
 // @route   PUT /api/payments/:id
-// @access  Admin (or authorized user for their own payment)
-const updatePayment = async (req, res) => {
-  const {
-    amount, paymentType, description, status,
-    cardholderName, cardNumber, expiryDate, cvv, billingAddress
-  } = req.body;
-
+// @access  Private (e.g., Admin)
+const updatePayment = async (req, res) => { // <-- මෙම ශ්‍රිතය මෙහිදී නිර්වචනය කර ඇත
   try {
-    const payment = await Payment.findById(req.params.id);
+    const { id } = req.params;
+    const {
+      cardholderName,
+      expiryDate,
+      billingAddress,
+      paymentType,
+      membershipPlan,
+      price,
+      processingFee,
+      status,
+      referenceId,
+      referenceModel
+    } = req.body;
+
+    const payment = await Payment.findById(id);
 
     if (payment) {
-      // Only update fields if they are explicitly provided in the request body
-      if (amount !== undefined) payment.amount = amount;
-      if (paymentType !== undefined) payment.paymentType = paymentType;
-      if (description !== undefined) payment.description = description;
-      if (status !== undefined) payment.status = status;
+      payment.cardholderName = cardholderName !== undefined ? cardholderName : payment.cardholderName;
+      payment.expiryDate = expiryDate !== undefined ? expiryDate : payment.expiryDate;
+      payment.billingAddress = billingAddress !== undefined ? billingAddress : payment.billingAddress;
+      payment.paymentType = paymentType !== undefined ? paymentType : payment.paymentType;
+      payment.price = price !== undefined ? parseFloat(price) : payment.price;
+      payment.processingFee = processingFee !== undefined ? parseFloat(processingFee) : payment.processingFee;
+      payment.status = status !== undefined ? status : payment.status;
+      payment.referenceId = referenceId !== undefined ? referenceId : payment.referenceId;
+      payment.referenceModel = referenceModel !== undefined ? referenceModel : payment.referenceModel;
 
-      // Card details update (with extreme caution in a real app!)
-      if (cardholderName !== undefined) payment.cardholderName = cardholderName;
-      if (cardNumber !== undefined) payment.cardNumber = cardNumber;
-      if (expiryDate !== undefined) payment.expiryDate = expiryDate;
-      if (cvv !== undefined) payment.cvv = cvv; // CVV should NOT be stored or updated in real systems
-      if (billingAddress !== undefined) payment.billingAddress = billingAddress;
+      if (payment.paymentType === 'Membership Plan') {
+          payment.membershipPlan = membershipPlan !== undefined ? membershipPlan : payment.membershipPlan;
+      } else {
+          payment.membershipPlan = null;
+      }
+
+      if (price !== undefined || processingFee !== undefined) {
+        payment.totalAmount = (payment.price || 0) + (payment.processingFee || 0);
+      }
 
       const updatedPayment = await payment.save();
-      res.json(updatedPayment);
+      res.status(200).json({ message: 'Payment updated successfully!', payment: updatedPayment });
     } else {
       res.status(404).json({ message: 'Payment not found' });
     }
   } catch (error) {
-    res.status(400).json({ message: error.message });
+    console.error('Error updating payment:', error);
+    if (error.name === 'ValidationError') {
+      const messages = Object.values(error.errors).map(val => val.message);
+      return res.status(400).json({ message: messages.join(', ') });
+    }
+    res.status(500).json({ message: 'Error updating payment.', error: error.message });
   }
 };
 
-// @desc    Delete a payment record
+// @desc    Delete a payment
 // @route   DELETE /api/payments/:id
-// @access  Admin
-const deletePayment = async (req, res) => {
+// @access  Private (e.g., Admin)
+const deletePayment = async (req, res) => { // <-- මෙම ශ්‍රිතය මෙහිදී නිර්වචනය කර ඇත
   try {
-    const payment = await Payment.findById(req.params.id);
+    const { id } = req.params;
+    const payment = await Payment.findByIdAndDelete(id);
 
     if (payment) {
-      await payment.deleteOne();
-      res.json({ message: 'Payment removed' });
+      res.status(200).json({ message: 'Payment deleted successfully!' });
     } else {
       res.status(404).json({ message: 'Payment not found' });
     }
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    console.error('Error deleting payment:', error);
+    res.status(500).json({ message: 'Error deleting payment.', error: error.message });
   }
 };
 
-module.exports = {
-  getPayments,
+module.exports = { // <-- module.exports කොටස
+  getPayments,     // <-- මෙහිදී getPayments export කර ඇත
   getPaymentById,
-  createMembershipRegistrationPayment,
+  createPayment,
   updatePayment,
   deletePayment,
 };
